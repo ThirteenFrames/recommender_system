@@ -88,6 +88,7 @@ func (p *Pipeline) Recommend(ctx context.Context, userID, k int) Result {
 		*d = p.now().Sub(t)
 	}
 
+	featuresOK := p.features == nil // no store configured: nothing to be missing
 	if p.features != nil {
 		var err error
 		stage(&res.Timings.Features, func() {
@@ -99,6 +100,7 @@ func (p *Pipeline) Recommend(ctx context.Context, userID, k int) Result {
 			res.Skipped = append(res.Skipped, "features")
 			res.User = UserContext{}
 		}
+		featuresOK = err == nil && res.User.AsOf > 0
 	}
 
 	var cands []retrieval.Candidate
@@ -143,7 +145,9 @@ func (p *Pipeline) Recommend(ctx context.Context, userID, k int) Result {
 		cands = cands[:min(p.cfg.PrerankK, len(cands))]
 	}
 
-	if deadline.Sub(p.now()) < p.cfg.RankReserve {
+	// The ranker scores real-time features. Without them it would score all-zero vectors
+	// and reorder by static features alone, silently; keep the pre-rank order instead.
+	if !featuresOK || deadline.Sub(p.now()) < p.cfg.RankReserve {
 		res.Skipped = append(res.Skipped, "rank")
 	} else {
 		var err error

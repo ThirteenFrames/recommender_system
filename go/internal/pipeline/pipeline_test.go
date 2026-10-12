@@ -159,8 +159,42 @@ func TestFeatureStoreFailureDegradesInsteadOfFailing(t *testing.T) {
 	cfg := Config{RetrieveK: 4, PrerankK: 4, Budget: time.Second, FeatureTimeout: time.Second, Rerank: DefaultRerankRules}
 	p := New(art, retrieval.NewExact(art.Items), Passthrough{}, fakeStore{err: errors.New("redis down")}, cfg)
 	res := p.Recommend(context.Background(), 0, 3)
-	if !reflect.DeepEqual(res.Skipped, []string{"features"}) || len(res.Items) != 3 {
+	if !reflect.DeepEqual(res.Skipped, []string{"features", "rank"}) || len(res.Items) != 3 {
 		t.Fatalf("skipped %v items %v", res.Skipped, ids(res.Items))
+	}
+}
+
+// reverseRanker reverses the order, so a test can tell whether ranking ran.
+type reverseRanker struct{}
+
+func (reverseRanker) Rank(_ context.Context, _ int, _ UserContext, c []retrieval.Candidate) ([]retrieval.Candidate, error) {
+	out := make([]retrieval.Candidate, len(c))
+	for i := range c {
+		out[i] = c[len(c)-1-i]
+	}
+	return out, nil
+}
+
+func TestRankNeedsRealTimeFeatures(t *testing.T) {
+	art := tinyArtifacts()
+	cfg := Config{RetrieveK: 4, PrerankK: 4, Budget: time.Second, FeatureTimeout: time.Second,
+		Rerank: RerankRules{MaxPerAuthor: 9, TagWindow: 1, MaxTagInWindow: 9}}
+	for _, tc := range []struct {
+		name    string
+		store   fakeStore
+		ranked  bool
+		skipped []string
+	}{
+		{"features ok", fakeStore{uc: UserContext{AsOf: 1}}, true, nil},
+		{"store failed", fakeStore{err: errors.New("timeout")}, false, []string{"features", "rank"}},
+		{"no watermark", fakeStore{uc: UserContext{}}, false, []string{"rank"}},
+	} {
+		p := New(art, retrieval.NewExact(art.Items), reverseRanker{}, tc.store, cfg)
+		res := p.Recommend(context.Background(), 1, 4) // cold user: popularity order 3,2,1,0
+		got := ids(res.Items)
+		if ranked := got[0] == 0; ranked != tc.ranked || !reflect.DeepEqual(res.Skipped, tc.skipped) {
+			t.Errorf("%s: items %v skipped %v, want ranked=%v skipped %v", tc.name, got, res.Skipped, tc.ranked, tc.skipped)
+		}
 	}
 }
 

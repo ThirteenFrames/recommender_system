@@ -24,7 +24,7 @@ BUDGET_US = 50_000
 STAGES = [("retrieve", "Retrieve (1000)"), ("prerank", "Pre-rank (1000 → 100)"),
           ("rerank", "Re-rank (100 → 50)"), ("total", "Total, server side")]
 # Color follows the entity: categorical slots 1-3 in fixed order.
-COLORS = {"exact": EXACT, "hnsw": HNSW, "exact+features": "#1baf7a", "exact+features+ranker": "#eda100"}
+COLORS = {"exact": EXACT, "hnsw": HNSW, "exact+features": "#1baf7a", "ranker-100-trees": "#eda100"}
 
 
 def latency_vs_load(summary: pd.DataFrame, stages=STAGES, path=RESULTS_DIR / "phase2_latency.png",

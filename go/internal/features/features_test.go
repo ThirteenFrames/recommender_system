@@ -1,7 +1,10 @@
 package features
 
 import (
+	"bytes"
+	"encoding/gob"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/ThirteenFrames/recommender_system/go/internal/events"
@@ -88,6 +91,19 @@ func TestOldBucketsArePruned(t *testing.T) {
 	}
 	if n := len(s.Users[1].Buckets); n > DefaultConfig.LongMin {
 		t.Fatalf("%d buckets kept, want <= %d", n, DefaultConfig.LongMin)
+	}
+}
+
+func TestCheckpointRejectsOtherVersions(t *testing.T) {
+	var buf bytes.Buffer
+	gob.NewEncoder(&buf).Encode(NewState(DefaultConfig, nil)) // version-1 format: a bare State
+	if _, err := Unmarshal(buf.Bytes(), nil); err == nil || !strings.Contains(err.Error(), "-reset") {
+		t.Fatalf("bare v1 state: got %v, want a version error", err)
+	}
+	buf.Reset()
+	gob.NewEncoder(&buf).Encode(checkpoint{Version: CheckpointVersion + 1, State: NewState(DefaultConfig, nil)})
+	if _, err := Unmarshal(buf.Bytes(), nil); err == nil {
+		t.Fatal("newer version accepted")
 	}
 }
 

@@ -132,7 +132,11 @@ func main() {
 		u, it := state.User(imp.UserID, imp.TS), state.Item(imp.ItemID, imp.TS)
 		row := []string{imp.RequestID, strconv.FormatInt(imp.UserID, 10), strconv.FormatInt(imp.ItemID, 10),
 			strconv.FormatInt(imp.TS, 10), e.View.Log, e.View.Split, label}
-		for _, v := range ranking.Vector(&u, it, art.ItemMeta[imp.ItemID]) {
+		var meta artifacts.ItemMeta // unknown video: no tags, unknown duration (as serving would see it)
+		if imp.ItemID >= 0 && int(imp.ItemID) < len(art.ItemMeta) {
+			meta = art.ItemMeta[imp.ItemID]
+		}
+		for _, v := range ranking.Vector(&u, it, meta) {
 			row = append(row, strconv.FormatFloat(v, 'g', -1, 64)) // full precision: Python sees serving's exact values
 		}
 		w.Write(row)
@@ -153,6 +157,22 @@ func main() {
 func compareServing(offline *features.State, at int64, rdb *redis.Client) {
 	ctx := context.Background()
 	defer rdb.Close()
+	// The consumer writes keys every batch but checkpoints every few seconds, so the keys
+	// can be ahead of the checkpoint (consumer still running, or killed between checkpoints).
+	// Comparing them at the checkpoint's watermark would then report false mismatches.
+	pending, err := rdb.XPending(ctx, events.StreamActions, features.ConsumerGroup).Result()
+	if err != nil {
+		log.Fatalf("xpending: %v", err)
+	}
+	served, err := rdb.Get(ctx, features.WatermarkKey).Int64()
+	if err != nil {
+		log.Fatalf("read %s: %v", features.WatermarkKey, err)
+	}
+	if pending.Count > 0 || served != at {
+		log.Fatalf("SERVING PARITY NOT CHECKED: keys are ahead of the checkpoint (%d unacked messages, served "+
+			"watermark %d vs checkpoint %d). Let the consumer idle until its next checkpoint, stop it, and rerun.",
+			pending.Count, served, at)
+	}
 	cfg := features.DefaultConfig
 	users, items := offline.UserIDs(), make([]int64, 0, len(offline.Items))
 	for id := range offline.Items {
@@ -208,7 +228,10 @@ func compareServing(offline *features.State, at int64, rdb *redis.Client) {
 func compare(offline, online *features.State) {
 	at := online.Watermark
 	if offline.Watermark != at {
-		log.Printf("WARNING: offline watermark %d != checkpoint watermark %d; replay a matching range (-to)", offline.Watermark, at)
+		// Different events on each side: any "mismatch" would be a false alarm, not a bug.
+		log.Fatalf("PARITY NOT CHECKED: the offline replay and the checkpoint cover different events (watermark %s vs %s). "+
+			"Replay the same range with -to, and verify only after the consumer has checkpointed everything it applied.",
+			time.UnixMilli(offline.Watermark).UTC().Format(time.DateTime), time.UnixMilli(at).UTC().Format(time.DateTime))
 	}
 	mismatch := 0
 	ids := map[int64]bool{}

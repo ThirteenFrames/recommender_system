@@ -103,6 +103,8 @@ func main() {
 	redisAddr := flag.String("redis", "localhost:6379", "feature store; empty to serve without it")
 	featureTimeout := flag.Duration("feature-timeout", 5*time.Millisecond, "feature store timeout per request")
 	noRanker := flag.Bool("no-ranker", false, "keep the pre-rank order even if a ranker model is exported")
+	rankerModel := flag.String("ranker-model", "", "ranker JSON dump to load instead of <artifacts>/ranker.json")
+	rankerTrees := flag.Int("ranker-trees", 0, "use only the model's first N trees (0 = all); for cost experiments")
 	itemRefresh := flag.Duration("item-refresh", time.Second, "refresh the in-process item feature cache this often; 0 reads items from Redis per request")
 	flag.Parse()
 
@@ -149,11 +151,17 @@ func main() {
 	var ranker pipeline.Ranker = pipeline.Passthrough{}
 	rankerName := "passthrough"
 	modelPath := filepath.Join(*dir, "ranker.json")
+	if *rankerModel != "" {
+		modelPath = *rankerModel
+	}
 	if !*noRanker && store != nil {
 		if _, err := os.Stat(modelPath); err == nil {
 			model, err := ranking.LoadModel(modelPath)
 			if err != nil {
 				log.Fatal(err)
+			}
+			if *rankerTrees > 0 {
+				model = model.Truncated(*rankerTrees)
 			}
 			var items ranking.ItemSource = store
 			if *itemRefresh > 0 {

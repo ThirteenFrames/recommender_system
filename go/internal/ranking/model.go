@@ -75,6 +75,12 @@ func LoadModel(path string) (*Model, error) {
 // NTrees is the number of boosting rounds in the model.
 func (m *Model) NTrees() int { return len(m.trees) }
 
+// Truncated returns the model's first n trees - the same as LightGBM's
+// predict(num_iteration=n). cmd/benchranker uses it for the cost-vs-size curve.
+func (m *Model) Truncated(n int) *Model {
+	return &Model{trees: m.trees[:min(n, len(m.trees))], sigmoid: m.sigmoid}
+}
+
 // Predict returns the positive-class probability for one feature vector.
 func (m *Model) Predict(x []float64) float64 {
 	raw := 0.0

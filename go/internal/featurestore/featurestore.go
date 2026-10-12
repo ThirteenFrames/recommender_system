@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/redis/go-redis/v9"
@@ -56,7 +57,12 @@ func (r *Redis) Fetch(ctx context.Context, userID int) (pipeline.UserContext, er
 	}
 
 	var uc pipeline.UserContext
-	uc.AsOf, _ = wm.Int64()
+	var err error
+	if uc.AsOf, err = wm.Int64(); err != nil || uc.AsOf <= 0 {
+		// Without the watermark every window would be judged at time 0 and read as zero.
+		return pipeline.UserContext{}, fmt.Errorf("featurestore: no valid %s (is the consumer running?): %v",
+			features.WatermarkKey, err)
+	}
 	var u *features.User
 	if b, err := feat.Bytes(); err == nil {
 		u = &features.User{}

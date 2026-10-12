@@ -21,7 +21,11 @@ Phase 1 is partly done:
 - LightGBM ranker, built on 2026-10-11 after Phase 3 (`scripts/train_ranker.py`, `results/phase2_ranker*`).
   - It is trained on `data/processed/features.csv` from `cmd/featurereplay`. There is no pandas feature code.
   - It has 13 features, defined once in Go in `internal/ranking/vector.go`: user real-time rates, tag affinity, item 15-minute and 24-hour stats, and duration.
-  - It has 40 trees. Test AUC is 0.640 on the standard log and 0.665 on the random log. The best single feature (item 24-hour long-view rate) scores 0.625 and 0.614.
+  - Early stopping is on valid AUC only, and the best model has 510 trees. An earlier run stopped at 40 because log loss, which LightGBM also tracks by default, stopped improving first.
+  - **The exported model has 100 trees**: the smallest size within 0.001 of the best standard/valid AUC (`AUC_TOLERANCE`, about the AUC's noise), a rule fixed before looking at the curve. `--trees N` overrides it.
+    - Test AUC is 0.641 on the standard log and 0.669 on the random log, against 0.642/0.669 for 510 trees. The best single feature scores 0.625 and 0.614.
+    - Evidence is in `results/phase2_ranker_tradeoff.png`, built from the AUC-vs-trees curve (`phase2_ranker_curve.csv`) and the Go cost per size (`cmd/benchranker`, `phase2_ranker_cost.csv`).
+    - On the random log, AUC plateaus at about 150 trees.
   - The MF score is deliberately not a feature: the exported MF saw train and valid, so it would leak labels.
 
 Phase 2 is mostly built. The `cmd/server` funnel is:
@@ -66,7 +70,14 @@ Phase 3 measurements (2026-10-11):
   - Mitigations belong to Phase 5 overload work: load shedding, a short-TTL in-process cache, or co-locating the server with Redis.
 - The feature store holds raw state (buckets, recent items, tag scores) plus `features:watermark`. Readers evaluate with `features.Config.EvalUser`/`EvalItem` at the watermark, so stale keys can't skew serving against training.
   - `featurereplay -verify` also checks every served key, evaluated the way the server does, against the offline replay. It passed.
-- Full funnel with the ranker, at 1,000 req/s: total p99 is 10 ms, and rank costs 0.25 ms p50 and 1.1 ms p99.
+- Full funnel with the ranker, measured back to back on 2026-10-12 (`ranker-*-trees` rows in `phase3_serving_latency.csv`), at 2,000 req/s:
+  - 40 trees: rank 0.15 ms p50, total p99 1.9 ms.
+  - 100 trees: rank 0.41 ms p50, total p99 2.5 ms.
+  - 510 trees: rank 1.8 ms p50, total p99 5.7 ms.
+  - None failed or went over budget. `cmd/server -ranker-model ... -ranker-trees N` serves a truncated model for such tests.
+- **Caveat about runs from 2026-10-11 late evening:** the reported collapses were confounded by background load on the machine. Those are the 510 trees at 1,000 req/s, the 2,000 req/s with a 1 s item refresh, and possibly the features-only limit of 2,000–3,000 req/s. Run back to back, they did not reproduce.
+  - Compare only runs from one session on this laptop.
+  - Re-baseline capacity (with and without features) back to back before starting Phase 5's overload work.
   - At 2,000 req/s it collapses with a 1 s item refresh. With a 5 s refresh there are no failures, but p99 is 108 ms.
   - That rate is near this machine's limit. The fix is in Phase 5, for example refreshing only changed items.
 
@@ -83,7 +94,7 @@ How to run what exists:
 - **Go**: everything online and latency-sensitive — event simulator, feature consumer, serving service, online joiner, load generator.
 - **Python**: everything offline — data prep, training (PyTorch matrix factorization, LightGBM ranker), FAISS index benchmark, analysis and plots (pandas, matplotlib).
 - **Redis** (single Docker container): Redis Streams as the event log (stands in for Kafka) and Redis as the feature store.
-- Python and Go communicate **only through files**: Python exports embeddings (simple binary or JSON) and the LightGBM model (text format); Go loads them at startup. Keep it that way.
+- Python and Go communicate **only through files**: Python exports embeddings (simple binary or JSON) and the LightGBM model (JSON format, `Booster.dump_model()`); Go loads them at startup. Keep it that way.
 - Dataset: **KuaiRand-Pure** (Kuaishou short-video logs, including random-exposure logs).
 
 ## Layout
