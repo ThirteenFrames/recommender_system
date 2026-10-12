@@ -17,7 +17,21 @@ Phase 1 is partly done:
 - FAISS benchmark: HNSW now uses the inner-product-to-L2 transform (see `recsys/ann.py`). It still needs a re-run on an unthrottled machine, because `results/phase1_faiss*` and the plots predate that fix.
 - The LightGBM ranker is deliberately deferred until the Phase 3 Go consumer exists, so that it trains on consumer-produced features.
 
-Phase 2 has started. The thin path is `cmd/server` with exact retrieval and a popularity fallback for cold users. Next are pre-rank, re-rank and the latency budget, plus HNSW in Go with the same transform.
+Phase 2 is mostly built. The `cmd/server` funnel is:
+1. Retrieve 1000 by exact search, with popularity for cold users.
+2. Pre-rank to 100 with dot + 0.75·log1p(popularity). The weight was tuned on valid by `scripts/tune_prerank.py`, and it raises test recall@100 from 0.315 to 0.364.
+3. Rank: a passthrough placeholder until the LightGBM ranker exists.
+4. Re-rank: at most 2 videos per author, and at most 2 of one primary tag in any 5 consecutive positions.
+
+The deadline is checked at stage boundaries, and optional stages are skipped when time runs short. `cmd/loadgen` is an open-loop load generator that writes per-stage CSVs. Timing uses `internal/clock`, because Go's `time.Now` has about 1 ms resolution on Windows.
+
+Still open:
+- Latency numbers need an unthrottled run.
+- Seen-video filtering waits for Phase 3.
+- The freshness boost has no signal yet.
+- Comparing HNSW and exact search on latency.
+
+HNSW in Go uses `github.com/fogfish/hnsw` (standard search, Windows-compatible) with the inner-product-to-L2 transform from `internal/retrieval/mips.go`. Select it with `cmd/server -retriever hnsw`. With M=32, recall against exact search is 0.995 at k=100 and 0.998 at k=1000, and the parallel build takes about 2 s. `coder/hnsw` was rejected: its dependency `renameio` doesn't build on Windows, and its search isn't standard HNSW. The fogfish library's random source isn't goroutine-safe, so `NewHNSW` wraps it in a lock.
 
 Update this section as phases are completed, and tick off milestones in `docs/PLAN.md`.
 
@@ -41,7 +55,9 @@ Partly created. Follow this unless there is a reason to change it, and update th
 go/                 Go module (single go.mod): github.com/ThirteenFrames/recommender_system/go
   cmd/smoke/        environment check: Redis Streams round trip with the event schema
   internal/artifacts/ loads + verifies artifacts/serving (sha256, shapes, parity checks)
-  internal/retrieval/ Retriever interface; Exact (dot-product heap); parity test vs Python
+  internal/retrieval/ Retriever interface; Exact (dot-product heap); HNSW (fogfish/hnsw + MIPS->L2 transform); parity tests vs Python
+  internal/pipeline/  funnel stages (pre-rank, rank placeholder, re-rank) + latency budget
+  internal/clock/     high-resolution clock (QueryPerformanceCounter on Windows)
   cmd/simulator/    replays KuaiRand logs into Redis Streams
   cmd/consumer/     feature consumer (windows, checkpoints)
   cmd/server/       serving service: retrieve -> pre-rank -> rank -> re-rank

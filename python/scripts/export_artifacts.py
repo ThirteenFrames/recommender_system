@@ -6,11 +6,12 @@ Files (Python and Go communicate only through these):
   item_emb.f32       float32 little-endian, row-major (n_items x dim); row = video_id
   known_users.json   user ids with a learned embedding; everyone else is cold -> popularity
   popularity.json    fallback ranking (video ids, best first) and their scores
+  items.json         per video (row = video_id): author_id and tag ids (first = primary tag)
 
-parity_checks in the manifest hold, for a few users, the exact top-10 by dot product
-(no seen-filtering). Go's loader tests must reproduce them.
+parity_checks in the manifest hold, for a few users, the exact top-10 by dot product and
+the pre-rank top-10 of their top-1000 (no seen-filtering). Go's tests must reproduce them.
 
-Needs artifacts/mf/ from scripts/train_mf.py.
+Needs artifacts/mf/ from scripts/train_mf.py and scripts/tune_prerank.py.
 Run from python/:  uv run python scripts/export_artifacts.py
 """
 
@@ -28,6 +29,7 @@ from recsys.baselines import popularity_counts
 from recsys.config import ARTIFACTS_DIR
 from recsys.data import load_processed
 from recsys.evaluation import HISTORY_SPLITS
+from recsys.prerank import prerank
 
 FORMAT_VERSION = 1
 MF_DIR = ARTIFACTS_DIR / "mf"
@@ -49,6 +51,7 @@ def main() -> None:
     user_emb = np.load(MF_DIR / "user_emb.npy").astype(np.float32)
     item_emb = np.load(MF_DIR / "item_emb.npy").astype(np.float32)
     known = np.load(MF_DIR / "known_users.npy").astype(np.int64)
+    prerank_cfg = json.loads((MF_DIR / "prerank.json").read_text())
 
     # Popularity fallback on the same history the embeddings were refitted on.
     window = int(mf_config["fallback"].removeprefix("popularity_").removesuffix("d"))
@@ -66,15 +69,23 @@ def main() -> None:
         "items": order.tolist(),
         "scores": counts[order].astype(int).tolist(),
     }))
+    videos = load_processed("videos_basic").set_index("video_id").reindex(range(len(item_emb)))
+    tags = videos["tag"].fillna("").map(lambda t: [int(x) for x in t.split(",") if x])
+    (OUT_DIR / "items.json").write_text(json.dumps([
+        {"author_id": int(a), "tags": tg} for a, tg in zip(videos["author_id"], tags)
+    ]))
 
     rng = np.random.default_rng(0)
     parity = []
     for u in sorted(rng.choice(known, size=N_PARITY_USERS, replace=False).tolist()):
         scores = item_emb @ user_emb[u]
         top = np.argsort(-scores, kind="stable")[:PARITY_K]
-        parity.append({"user_id": u, "top_items": top.tolist(), "top_scores": scores[top].round(6).tolist()})
+        cands = np.argsort(-scores, kind="stable")[None, :prerank_cfg["retrieve_k"]]
+        pre = prerank(cands, user_emb[[u]], item_emb, counts, prerank_cfg["weight_log_pop"], k=PARITY_K)[0]
+        parity.append({"user_id": u, "top_items": top.tolist(), "top_scores": scores[top].round(6).tolist(),
+                       "prerank_items": pre.tolist()})
 
-    files = ["user_emb.f32", "item_emb.f32", "known_users.json", "popularity.json"]
+    files = ["user_emb.f32", "item_emb.f32", "known_users.json", "popularity.json", "items.json"]
     manifest = {
         "format_version": FORMAT_VERSION,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -85,6 +96,7 @@ def main() -> None:
         "layout": "row-major; row index = id",
         "score": "dot(user_emb[user_id], item_emb[video_id]), higher is better",
         "mf": mf_config,
+        "prerank": prerank_cfg,
         "files": {f: {"sha256": sha256(OUT_DIR / f), "bytes": (OUT_DIR / f).stat().st_size} for f in files},
         "parity_checks": parity,
     }

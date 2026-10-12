@@ -124,9 +124,9 @@ Each phase ends with something that runs and something you can measure. Tick off
 - [ ] **HTTP service** (`net/http`) that loads the embeddings and the LightGBM model at startup.
 - [x] **Retrieval, version 1.** Use exact search: loop over every item embedding and compute dot products. With several thousand videos, this takes well under a millisecond.
 - [ ] **Retrieval, version 2.** Add a pure-Go HNSW library and benchmark it against the exact loop for recall and latency.
-- [ ] **Pre-rank.** Use a cheap scorer, such as the dot product plus a few features, to cut candidates to about 100.
+- [x] **Pre-rank.** Use a cheap scorer, such as the dot product plus a few features, to cut candidates to about 100.
 - [ ] **Rank.** Score the remaining candidates with LightGBM through the `leaves` library.
-- [ ] **Re-rank.** Cap items per creator, enforce tag diversity and boost fresh items.
+- [x] **Re-rank.** Cap items per creator, enforce tag diversity and boost fresh items.
 - [ ] **Latency budget.** Time each stage, set a budget (for example 50 ms total) and enforce it. Load-test with k6 or a small Go load generator built with goroutines, and record p50 and p99 for each stage.
 
 > Tip: get one thin path working end to end (one feature, one model, one request) before you build out each stage.
