@@ -170,16 +170,18 @@ func (c *consumer) process(ctx context.Context, msgs []redis.XMessage, replaying
 	}
 	c.nApplied += len(msgs)
 
-	at := c.state.Watermark
+	// Write raw state, not evaluated features: readers evaluate windows at read time with
+	// the same code as the offline replay, so a key untouched for an hour isn't stale.
 	pipe := c.rdb.Pipeline()
 	for id := range dirtyUsers {
-		b, _ := json.Marshal(c.state.User(id, at))
+		b, _ := json.Marshal(c.state.Users[id])
 		pipe.Set(ctx, features.UserKey(id), b, 0)
 	}
 	for id := range dirtyItems {
-		b, _ := json.Marshal(c.state.Item(id, at))
+		b, _ := json.Marshal(c.state.Items[id])
 		pipe.Set(ctx, features.ItemKey(id), b, 0)
 	}
+	pipe.Set(ctx, features.WatermarkKey, c.state.Watermark, 0)
 	for id, items := range seen {
 		pipe.SAdd(ctx, features.SeenKey(id), items...)
 	}
@@ -265,7 +267,7 @@ func (c *consumer) ensureGroup(ctx context.Context) {
 
 func (c *consumer) reset(ctx context.Context) {
 	c.rdb.XGroupDestroy(ctx, events.StreamActions, features.ConsumerGroup)
-	c.rdb.Del(ctx, features.CheckpointKey, features.CheckpointOffsetKey)
+	c.rdb.Del(ctx, features.CheckpointKey, features.CheckpointOffsetKey, features.WatermarkKey)
 	n := 0
 	for _, pattern := range []string{"feat:*", "seen:*"} {
 		iter := c.rdb.Scan(ctx, 0, pattern, 1000).Iterator()

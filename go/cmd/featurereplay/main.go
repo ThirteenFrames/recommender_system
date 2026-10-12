@@ -6,9 +6,10 @@
 //	-out FILE   write one row per impression: the features serving would have read at that
 //	            moment (all earlier actions applied; zero freshness lag) plus the label
 //	            from the one Go label rule. Training data for the ranker.
-//	-verify     compare against the online consumer's checkpointed state in Redis, user by
-//	            user, after replaying the same events (everything up to the checkpoint's
-//	            watermark). Any double-counted or lost message shows up as a mismatch.
+//	-verify     compare against what the online side holds, after replaying the same events
+//	            (everything up to the checkpoint's watermark): (1) the consumer's checkpointed
+//	            state, (2) the feature keys serving reads, evaluated at the watermark exactly as
+//	            the server does. Any double-counted, lost or stale write shows up as a mismatch.
 //
 //	go run ./cmd/featurereplay -out ../data/processed/features.csv
 //	go run ./cmd/featurereplay -verify -to 2022-04-12
@@ -17,6 +18,7 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"flag"
 	"io"
 	"log"
@@ -31,12 +33,12 @@ import (
 	"github.com/ThirteenFrames/recommender_system/go/internal/artifacts"
 	"github.com/ThirteenFrames/recommender_system/go/internal/events"
 	"github.com/ThirteenFrames/recommender_system/go/internal/features"
+	"github.com/ThirteenFrames/recommender_system/go/internal/ranking"
 	"github.com/ThirteenFrames/recommender_system/go/internal/replay"
 )
 
-var header = []string{"request_id", "user_id", "item_id", "ts", "log", "split", "label",
-	"views_5m", "views_1h", "like_rate_5m", "like_rate_1h", "long_view_rate_5m", "long_view_rate_1h",
-	"recent_len", "tag_affinity", "item_completions_15m"}
+// header: identifiers and the label, then the ranker's inputs exactly as serving builds them.
+var header = append([]string{"request_id", "user_id", "item_id", "ts", "log", "split", "label"}, ranking.FeatureNames...)
 
 func main() {
 	path := flag.String("replay", "../data/processed/replay.csv", "replay file")
@@ -57,6 +59,7 @@ func main() {
 	}
 
 	var ckpt *features.State
+	var rdb *redis.Client
 	stopTS := int64(1 << 62)
 	if *to != "" {
 		t, err := time.Parse("2006-01-02", *to)
@@ -66,7 +69,7 @@ func main() {
 		stopTS = t.UnixMilli()
 	}
 	if *verify {
-		rdb := redis.NewClient(&redis.Options{Addr: *addr})
+		rdb = redis.NewClient(&redis.Options{Addr: *addr})
 		blob, err := rdb.Get(context.Background(), features.CheckpointKey).Bytes()
 		if err != nil {
 			log.Fatalf("read checkpoint: %v", err)
@@ -74,7 +77,6 @@ func main() {
 		if ckpt, err = features.Unmarshal(blob, itemTag); err != nil {
 			log.Fatal(err)
 		}
-		rdb.Close()
 		log.Printf("checkpoint: %d users, watermark %s", len(ckpt.Users), time.UnixMilli(ckpt.Watermark).UTC().Format(time.DateTime))
 	}
 
@@ -101,7 +103,6 @@ func main() {
 	stream := replay.NewStream(r)
 	state := features.NewState(features.DefaultConfig, itemTag)
 	start, nImp, nAct := time.Now(), 0, 0
-	f64 := func(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
 	for {
 		e, err := stream.Next()
 		if err == io.EOF {
@@ -129,15 +130,12 @@ func main() {
 			label = "1"
 		}
 		u, it := state.User(imp.UserID, imp.TS), state.Item(imp.ItemID, imp.TS)
-		tag := -1
-		if int(imp.ItemID) < len(itemTag) {
-			tag = itemTag[imp.ItemID]
+		row := []string{imp.RequestID, strconv.FormatInt(imp.UserID, 10), strconv.FormatInt(imp.ItemID, 10),
+			strconv.FormatInt(imp.TS, 10), e.View.Log, e.View.Split, label}
+		for _, v := range ranking.Vector(&u, it, art.ItemMeta[imp.ItemID]) {
+			row = append(row, strconv.FormatFloat(v, 'g', -1, 64)) // full precision: Python sees serving's exact values
 		}
-		w.Write([]string{imp.RequestID, strconv.FormatInt(imp.UserID, 10), strconv.FormatInt(imp.ItemID, 10),
-			strconv.FormatInt(imp.TS, 10), e.View.Log, e.View.Split, label,
-			strconv.FormatUint(uint64(u.Views5m), 10), strconv.FormatUint(uint64(u.Views1h), 10),
-			f64(u.LikeRate5m), f64(u.LikeRate1h), f64(u.LongViewRate5m), f64(u.LongViewRate1h),
-			strconv.Itoa(len(u.Recent)), f64(u.TagAffinity[tag]), strconv.FormatUint(uint64(it.Completions15m), 10)})
+		w.Write(row)
 		if nImp%500_000 == 0 {
 			log.Printf("%d impressions, event time %s", nImp, time.UnixMilli(imp.TS).UTC().Format(time.DateTime))
 		}
@@ -146,7 +144,64 @@ func main() {
 
 	if ckpt != nil {
 		compare(state, ckpt)
+		compareServing(state, ckpt.Watermark, rdb)
 	}
+}
+
+// compareServing reads every feature key the server reads and evaluates it the way the
+// server does (features.Config.EvalUser/EvalItem at the watermark).
+func compareServing(offline *features.State, at int64, rdb *redis.Client) {
+	ctx := context.Background()
+	defer rdb.Close()
+	cfg := features.DefaultConfig
+	users, items := offline.UserIDs(), make([]int64, 0, len(offline.Items))
+	for id := range offline.Items {
+		items = append(items, id)
+	}
+	bad := 0
+	check := func(keys []string, eval func(i int, raw string) bool) {
+		for start := 0; start < len(keys); start += 1000 {
+			chunk := keys[start:min(start+1000, len(keys))]
+			vals, err := rdb.MGet(ctx, chunk...).Result()
+			if err != nil {
+				log.Fatal(err)
+			}
+			for i, v := range vals {
+				raw, _ := v.(string)
+				if !eval(start+i, raw) {
+					if bad++; bad <= 5 {
+						log.Printf("serving key %s differs from offline", chunk[i])
+					}
+				}
+			}
+		}
+	}
+	ukeys := make([]string, len(users))
+	for i, id := range users {
+		ukeys[i] = features.UserKey(id)
+	}
+	check(ukeys, func(i int, raw string) bool {
+		var u features.User
+		if json.Unmarshal([]byte(raw), &u) != nil {
+			return false
+		}
+		return reflect.DeepEqual(cfg.EvalUser(&u, at), offline.User(users[i], at))
+	})
+	ikeys := make([]string, len(items))
+	for i, id := range items {
+		ikeys[i] = features.ItemKey(id)
+	}
+	check(ikeys, func(i int, raw string) bool {
+		var it features.Item
+		if json.Unmarshal([]byte(raw), &it) != nil {
+			return false
+		}
+		return cfg.EvalItem(&it, at) == offline.Item(items[i], at)
+	})
+	if bad > 0 {
+		log.Fatalf("SERVING PARITY FAILED: %d of %d feature keys differ", bad, len(ukeys)+len(ikeys))
+	}
+	log.Printf("SERVING PARITY OK: %d user and %d item keys, evaluated as the server does, match offline", len(ukeys), len(ikeys))
 }
 
 // compare checks every user's and item's features, both evaluated at the checkpoint watermark.

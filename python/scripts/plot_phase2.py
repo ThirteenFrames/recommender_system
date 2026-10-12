@@ -24,7 +24,7 @@ BUDGET_US = 50_000
 STAGES = [("retrieve", "Retrieve (1000)"), ("prerank", "Pre-rank (1000 → 100)"),
           ("rerank", "Re-rank (100 → 50)"), ("total", "Total, server side")]
 # Color follows the entity: categorical slots 1-3 in fixed order.
-COLORS = {"exact": EXACT, "hnsw": HNSW, "exact+features": "#1baf7a"}
+COLORS = {"exact": EXACT, "hnsw": HNSW, "exact+features": "#1baf7a", "exact+features+ranker": "#eda100"}
 
 
 def latency_vs_load(summary: pd.DataFrame, stages=STAGES, path=RESULTS_DIR / "phase2_latency.png",
@@ -33,6 +33,8 @@ def latency_vs_load(summary: pd.DataFrame, stages=STAGES, path=RESULTS_DIR / "ph
     for ax, (stage, stage_title) in zip(axes, stages):
         for label, d in summary.groupby("label"):
             d = d.sort_values("offered_rps")
+            if d[f"{stage}_p99_us"].max() < 1:  # stage not run for this setup (e.g. passthrough rank)
+                continue
             color = COLORS.get(label, INK_2)
             ax.plot(d["offered_rps"], d[f"{stage}_p99_us"], color=color, lw=1.5, marker="o", ms=6,
                     markeredgecolor=SURFACE, markeredgewidth=1.2, label=f"{label} p99")
@@ -52,10 +54,11 @@ def latency_vs_load(summary: pd.DataFrame, stages=STAGES, path=RESULTS_DIR / "ph
         ax.set_title(stage_title)
         ax.set_xlabel("Offered load (req/s, log scale)")
     axes[0].set_ylabel("Latency (log scale)")
-    axes[0].legend(loc="upper left", fontsize=8, handlelength=3.5)
+    # One legend for all panels, taken from the last (total), which shows every series.
+    fig.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=6, fontsize=8, handlelength=3.5)
     fig.suptitle(f"{title} (server, load generator and Redis on one machine)",
                  x=0.01, ha="left", fontsize=12, fontweight="bold")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
@@ -68,10 +71,12 @@ def main() -> None:
     latency_vs_load(phase2)
     phase3_file = RESULTS_DIR / "phase3_serving_latency.csv"
     if phase3_file.exists():
-        both = pd.concat([phase2[phase2["label"] == "exact"], pd.read_csv(phase3_file)], ignore_index=True)
+        phase3 = pd.read_csv(phase3_file)
+        phase3 = phase3[phase3["label"].isin(COLORS)]  # the per-request item-read variant stays in the CSV only
+        both = pd.concat([phase2[phase2["label"] == "exact"], phase3], ignore_index=True)
         latency_vs_load(both, [("features", "Feature store read"), ("retrieve", "Retrieve (1000)"),
-                               ("total", "Total, server side")],
-                        RESULTS_DIR / "phase3_serving_latency.png", "Serving with vs without the Redis feature store")
+                               ("rank", "Rank (LightGBM, 100)"), ("total", "Total, server side")],
+                        RESULTS_DIR / "phase3_serving_latency.png", "Serving with the feature store and the LightGBM ranker")
     print(f"wrote Phase 2 plots to {RESULTS_DIR}")
 
 

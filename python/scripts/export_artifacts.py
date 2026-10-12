@@ -6,10 +6,13 @@ Files (Python and Go communicate only through these):
   item_emb.f32       float32 little-endian, row-major (n_items x dim); row = video_id
   known_users.json   user ids with a learned embedding; everyone else is cold -> popularity
   popularity.json    fallback ranking (video ids, best first) and their scores
-  items.json         per video (row = video_id): author_id and tag ids (first = primary tag)
+  items.json         per video (row = video_id): author_id, tag ids (first = primary tag),
+                     duration_ms (-1 if unknown)
+  ranker.json        LightGBM ranker as a JSON dump (from scripts/train_ranker.py, if trained)
 
 parity_checks in the manifest hold, for a few users, the exact top-10 by dot product and
-the pre-rank top-10 of their top-1000 (no seen-filtering). Go's tests must reproduce them.
+the pre-rank top-10 of their top-1000 (no seen-filtering). ranker_parity holds feature
+vectors and the Python ranker's probabilities. Go's tests must reproduce all of them.
 
 Needs artifacts/mf/ from scripts/train_mf.py and scripts/tune_prerank.py.
 Run from python/:  uv run python scripts/export_artifacts.py
@@ -17,6 +20,7 @@ Run from python/:  uv run python scripts/export_artifacts.py
 
 import hashlib
 import json
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +37,7 @@ from recsys.prerank import prerank
 
 FORMAT_VERSION = 1
 MF_DIR = ARTIFACTS_DIR / "mf"
+RANKER_DIR = ARTIFACTS_DIR / "ranker"
 OUT_DIR = ARTIFACTS_DIR / "serving"
 N_PARITY_USERS = 5
 PARITY_K = 10
@@ -71,8 +76,10 @@ def main() -> None:
     }))
     videos = load_processed("videos_basic").set_index("video_id").reindex(range(len(item_emb)))
     tags = videos["tag"].fillna("").map(lambda t: [int(x) for x in t.split(",") if x])
+    durations = videos["video_duration"].fillna(-1)
     (OUT_DIR / "items.json").write_text(json.dumps([
-        {"author_id": int(a), "tags": tg} for a, tg in zip(videos["author_id"], tags)
+        {"author_id": int(a), "tags": tg, "duration_ms": float(d)}
+        for a, tg, d in zip(videos["author_id"], tags, durations)
     ]))
 
     rng = np.random.default_rng(0)
@@ -86,6 +93,14 @@ def main() -> None:
                        "prerank_items": pre.tolist()})
 
     files = ["user_emb.f32", "item_emb.f32", "known_users.json", "popularity.json", "items.json"]
+    ranker_meta, ranker_parity = None, []
+    if (RANKER_DIR / "model.json").exists():
+        shutil.copyfile(RANKER_DIR / "model.json", OUT_DIR / "ranker.json")
+        files.append("ranker.json")
+        ranker_meta = json.loads((RANKER_DIR / "meta.json").read_text())
+        ranker_parity = json.loads((RANKER_DIR / "parity.json").read_text())
+    else:
+        (OUT_DIR / "ranker.json").unlink(missing_ok=True)
     manifest = {
         "format_version": FORMAT_VERSION,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -99,6 +114,8 @@ def main() -> None:
         "prerank": prerank_cfg,
         "files": {f: {"sha256": sha256(OUT_DIR / f), "bytes": (OUT_DIR / f).stat().st_size} for f in files},
         "parity_checks": parity,
+        "ranker": ranker_meta,
+        "ranker_parity": ranker_parity,
     }
     (OUT_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
@@ -107,7 +124,7 @@ def main() -> None:
         back = np.fromfile(OUT_DIR / name, dtype="<f4").reshape(ref.shape)
         assert np.array_equal(back, ref), name
     print(f"wrote {OUT_DIR}: {manifest['n_users']} users, {manifest['n_items']} items, dim {manifest['dim']}, "
-          f"{len(known)} known users, popularity_{window}d")
+          f"{len(known)} known users, popularity_{window}d, ranker: {'yes' if ranker_meta else 'none'}")
 
 
 if __name__ == "__main__":

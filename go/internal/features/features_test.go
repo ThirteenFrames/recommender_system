@@ -118,3 +118,20 @@ func TestCheckpointRoundTripContinuesIdentically(t *testing.T) {
 		t.Fatalf("restored state diverged:\n%+v\n%+v", fa, fr)
 	}
 }
+
+func TestItemDayWindow(t *testing.T) {
+	s := NewState(DefaultConfig, nil)
+	hour := int64(3_600_000)
+	s.Apply(act(1, 5, events.ActionPlayTime, 0))
+	s.Apply(act(1, 5, events.ActionLike, 0))
+	s.Apply(act(2, 5, events.ActionPlayTime, 3*hour))
+	s.Apply(act(2, 5, events.ActionLongView, 3*hour))
+	s.Apply(act(3, 5, events.ActionPlayTime, 10*hour))
+	f := s.Item(5, 10*hour)
+	if f.Views24h != 3 || math.Abs(f.LikeRate24h-1.0/3) > 1e-9 || math.Abs(f.LongViewRate24h-1.0/3) > 1e-9 {
+		t.Fatalf("item day features %+v", f)
+	}
+	if f := s.Item(5, 25*hour); f.Views24h != 2 { // hour 0 left the window
+		t.Fatalf("after 25h: %+v", f)
+	}
+}

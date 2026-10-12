@@ -146,7 +146,18 @@ func (p *Pipeline) Recommend(ctx context.Context, userID, k int) Result {
 	if deadline.Sub(p.now()) < p.cfg.RankReserve {
 		res.Skipped = append(res.Skipped, "rank")
 	} else {
-		stage(&res.Timings.Rank, func() { cands = p.ranker.Rank(userID, res.User, cands) })
+		var err error
+		stage(&res.Timings.Rank, func() {
+			rctx, cancel := context.WithTimeout(ctx, p.cfg.FeatureTimeout) // bounds the item-feature read
+			defer cancel()
+			var ranked []retrieval.Candidate
+			if ranked, err = p.ranker.Rank(rctx, userID, res.User, cands); err == nil {
+				cands = ranked
+			}
+		})
+		if err != nil {
+			res.Skipped = append(res.Skipped, "rank")
+		}
 	}
 
 	stage(&res.Timings.Rerank, func() {

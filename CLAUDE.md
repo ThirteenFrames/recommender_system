@@ -18,12 +18,18 @@ Phase 1 is partly done:
   - k=100: HNSW beats exact search from 30k items, and is 10× faster at 1M (846 µs against 8.3 ms p99).
   - k=1000: exact search wins up to about 200k items.
   - On the real catalog, HNSW costs no model recall.
-- The LightGBM ranker is deliberately deferred until the Phase 3 Go consumer exists, so that it trains on consumer-produced features.
+- LightGBM ranker, built on 2026-10-11 after Phase 3 (`scripts/train_ranker.py`, `results/phase2_ranker*`).
+  - It is trained on `data/processed/features.csv` from `cmd/featurereplay`. There is no pandas feature code.
+  - It has 13 features, defined once in Go in `internal/ranking/vector.go`: user real-time rates, tag affinity, item 15-minute and 24-hour stats, and duration.
+  - It has 40 trees. Test AUC is 0.640 on the standard log and 0.665 on the random log. The best single feature (item 24-hour long-view rate) scores 0.625 and 0.614.
+  - The MF score is deliberately not a feature: the exported MF saw train and valid, so it would leak labels.
 
 Phase 2 is mostly built. The `cmd/server` funnel is:
 1. Retrieve 1000 by exact search, with popularity for cold users.
 2. Pre-rank to 100 with dot + 0.75·log1p(popularity). The weight was tuned on valid by `scripts/tune_prerank.py`, and it raises test recall@100 from 0.315 to 0.364.
-3. Rank: a passthrough placeholder until the LightGBM ranker exists.
+3. Rank: LightGBM, via an own evaluator of the JSON model dump (`internal/ranking/model.go`). It matches Python to 1e-16.
+   - `leaves` was rejected because it only reads the v3 model format, and LightGBM 4.x writes v4.
+   - Item features come from an in-process cache (`internal/featurestore/itemcache.go`, refreshed every 1 s). Reading them per request was a 100-key `MGET` that saturated the machine at 1,000 req/s.
 4. Re-rank: at most 2 videos per author, and at most 2 of one primary tag in any 5 consecutive positions.
 
 The deadline is checked at stage boundaries, and optional stages are skipped when time runs short. `cmd/loadgen` is an open-loop load generator that writes per-stage CSVs. Timing uses `internal/clock`, because Go's `time.Now` has about 1 ms resolution on Windows.
@@ -39,7 +45,6 @@ Measured on 2026-10-11:
   - Per-request CSVs go to `results/raw/`, which is gitignored.
 
 Still open:
-- Rank (LightGBM) and loading its model in the HTTP service.
 - The freshness boost, which has no signal yet.
 
 Phase 3 is done. Feature definitions, the replay file and the parity checks are documented in `docs/DATA.md`.
@@ -59,6 +64,11 @@ Phase 3 measurements (2026-10-11):
 - Serving with the feature store (`results/phase3_serving_latency*`): total p99 is 6–7 ms up to 2,000 req/s, and the system collapses from 3,000 req/s. Without features, it handled 6,000 req/s at 1.2 ms p99.
   - The cause is CPU saturation on one machine: each request makes a Redis round trip through Docker Desktop's port forwarding, while the server, load generator and Redis VM compete for the same cores.
   - Mitigations belong to Phase 5 overload work: load shedding, a short-TTL in-process cache, or co-locating the server with Redis.
+- The feature store holds raw state (buckets, recent items, tag scores) plus `features:watermark`. Readers evaluate with `features.Config.EvalUser`/`EvalItem` at the watermark, so stale keys can't skew serving against training.
+  - `featurereplay -verify` also checks every served key, evaluated the way the server does, against the offline replay. It passed.
+- Full funnel with the ranker, at 1,000 req/s: total p99 is 10 ms, and rank costs 0.25 ms p50 and 1.1 ms p99.
+  - At 2,000 req/s it collapses with a 1 s item refresh. With a 5 s refresh there are no failures, but p99 is 108 ms.
+  - That rate is near this machine's limit. The fix is in Phase 5, for example refreshing only changed items.
 
 HNSW in Go uses `github.com/fogfish/hnsw` (standard search, Windows-compatible) with the inner-product-to-L2 transform from `internal/retrieval/mips.go`. Select it with `cmd/server -retriever hnsw`. With M=32, recall against exact search is 0.995 at k=100 and 0.998 at k=1000, and the parallel build takes about 2 s. `coder/hnsw` was rejected: its dependency `renameio` doesn't build on Windows, and its search isn't standard HNSW. The fogfish library's random source isn't goroutine-safe, so `NewHNSW` wraps it in a lock.
 
@@ -89,7 +99,8 @@ go/                 Go module (single go.mod): github.com/ThirteenFrames/recomme
   internal/clock/     high-resolution clock (QueryPerformanceCounter on Windows)
   internal/replay/    replay.csv -> impression/action events in emission order (simulator + offline replay)
   internal/features/  pure event-time feature state (windows, tag affinity), checkpoint codec, Redis key names
-  internal/featurestore/ server-side Redis reader (features + seen set)
+  internal/featurestore/ server-side Redis reader (user state + seen set + watermark) and in-process item cache
+  internal/ranking/   ranker feature vector (shared with featurereplay), LightGBM JSON evaluator, Ranker
   cmd/simulator/    replays KuaiRand logs into Redis Streams
   cmd/consumer/     feature consumer (consumer group, checkpoints, freshness CSV)
   cmd/featurereplay/ offline replay through the same feature code: training features + parity verify

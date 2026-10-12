@@ -2,7 +2,8 @@
 //
 // Funnel: features (real-time user features + seen set from Redis, written by cmd/consumer)
 // -> retrieve 1000 unseen (exact dot product or HNSW over MF embeddings; popularity for cold
-// users) -> pre-rank to 100 (dot + w*log1p(popularity)) -> rank (passthrough until LightGBM)
+// users) -> pre-rank to 100 (dot + w*log1p(popularity)) -> rank (LightGBM on real-time
+// user and item features, internal/ranking)
 // -> re-rank to k (author cap, tag diversity), within a latency budget.
 //
 //	go run ./cmd/server -artifacts ../artifacts/serving
@@ -13,8 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -23,6 +27,7 @@ import (
 	"github.com/ThirteenFrames/recommender_system/go/internal/artifacts"
 	"github.com/ThirteenFrames/recommender_system/go/internal/featurestore"
 	"github.com/ThirteenFrames/recommender_system/go/internal/pipeline"
+	"github.com/ThirteenFrames/recommender_system/go/internal/ranking"
 	"github.com/ThirteenFrames/recommender_system/go/internal/retrieval"
 )
 
@@ -73,13 +78,18 @@ func (s *server) recommend(w http.ResponseWriter, r *http.Request) {
 			"rank": us(t.Rank), "rerank": us(t.Rerank), "total": us(t.Total),
 		},
 	}
-	if res.User.Features != nil {
-		resp.FeaturesAt = res.User.Features.AsOf
-	}
+	resp.FeaturesAt = res.User.AsOf
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		log.Printf("encode response: %v", err)
 	}
+}
+
+func itemSourceName(refresh time.Duration) string {
+	if refresh > 0 {
+		return "from an in-process cache refreshed every " + refresh.String()
+	}
+	return "from Redis per request"
 }
 
 func us(d time.Duration) float64 { return float64(d.Nanoseconds()) / 1e3 }
@@ -92,6 +102,8 @@ func main() {
 	ef := flag.Int("ef", retrieval.DefaultHNSWConfig.EfSearch, "HNSW search beam width (raised to k when smaller)")
 	redisAddr := flag.String("redis", "localhost:6379", "feature store; empty to serve without it")
 	featureTimeout := flag.Duration("feature-timeout", 5*time.Millisecond, "feature store timeout per request")
+	noRanker := flag.Bool("no-ranker", false, "keep the pre-rank order even if a ranker model is exported")
+	itemRefresh := flag.Duration("item-refresh", time.Second, "refresh the in-process item feature cache this often; 0 reads items from Redis per request")
 	flag.Parse()
 
 	t := time.Now()
@@ -118,16 +130,38 @@ func main() {
 		log.Fatalf("unknown -retriever %q (want exact or hnsw)", *retrieverName)
 	}
 
-	var store pipeline.FeatureSource
+	var store *featurestore.Redis
+	var rdb *redis.Client
+	var source pipeline.FeatureSource // stays a nil interface without Redis
 	if *redisAddr != "" {
 		// ContextTimeoutEnabled: without it go-redis ignores the per-request deadline and a
 		// stalled Redis blocks requests for seconds (measured: 5 s with Redis paused). MinIdleConns
 		// keeps warm connections: dialing through Docker Desktop costs ~6 ms, over the timeout.
-		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr, PoolSize: 256, MinIdleConns: 64, ContextTimeoutEnabled: true})
+		rdb = redis.NewClient(&redis.Options{Addr: *redisAddr, PoolSize: 256, MinIdleConns: 64, ContextTimeoutEnabled: true})
 		if err := rdb.Ping(context.Background()).Err(); err != nil {
 			log.Printf("feature store %s unreachable (%v); requests will degrade until it is up", *redisAddr, err)
 		}
 		store = featurestore.NewRedis(rdb)
+		source = store
+	}
+
+	// The LightGBM ranker needs real-time item features, so it runs only with the feature store.
+	var ranker pipeline.Ranker = pipeline.Passthrough{}
+	rankerName := "passthrough"
+	modelPath := filepath.Join(*dir, "ranker.json")
+	if !*noRanker && store != nil {
+		if _, err := os.Stat(modelPath); err == nil {
+			model, err := ranking.LoadModel(modelPath)
+			if err != nil {
+				log.Fatal(err)
+			}
+			var items ranking.ItemSource = store
+			if *itemRefresh > 0 {
+				items = featurestore.NewItemCache(context.Background(), rdb, art.Manifest.NItems, *itemRefresh)
+			}
+			ranker = ranking.NewRanker(model, items, art.ItemMeta)
+			rankerName = fmt.Sprintf("lightgbm, %d trees; item features %s", model.NTrees(), itemSourceName(*itemRefresh))
+		}
 	}
 
 	cfg := pipeline.DefaultConfig(art.Manifest)
@@ -135,10 +169,10 @@ func main() {
 	cfg.FeatureTimeout = *featureTimeout
 	s := &server{
 		nUsers: art.Manifest.NUsers,
-		p:      pipeline.New(art, retriever, pipeline.Passthrough{}, store, cfg),
+		p:      pipeline.New(art, retriever, ranker, source, cfg),
 	}
-	log.Printf("funnel: features (redis %q) -> retrieve %d (%s) -> pre-rank %d (w=%.2f) -> rank (passthrough) -> re-rank; budget %v",
-		*redisAddr, cfg.RetrieveK, *retrieverName, cfg.PrerankK, cfg.PrerankWeight, cfg.Budget)
+	log.Printf("funnel: features (redis %q) -> retrieve %d (%s) -> pre-rank %d (w=%.2f) -> rank (%s) -> re-rank; budget %v",
+		*redisAddr, cfg.RetrieveK, *retrieverName, cfg.PrerankK, cfg.PrerankWeight, rankerName, cfg.Budget)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /recommend", s.recommend)
