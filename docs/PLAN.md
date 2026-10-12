@@ -98,12 +98,12 @@ Each phase ends with something that runs and something you can measure. Tick off
 **Goal:** A working environment, clean data, one label definition and fixed event formats.
 **Time:** ~1 week · **Language:** Python, Go
 
-- [ ] **Environment.** Install Python (PyTorch, LightGBM, FAISS, pandas, matplotlib) and Go, and run Redis in a Docker container.
+- [x] **Environment.** Install Python (PyTorch, LightGBM, FAISS, pandas, matplotlib) and Go, and run Redis in a Docker container.
 - [ ] **Go basics.** Work through the Tour of Go, focusing on structs, slices, maps, interfaces, goroutines and channels. Then write a tiny HTTP server and a tiny Redis client program.
-- [ ] **Load KuaiRand-Pure.** Inspect the standard and random-exposure logs, the video features and the user features. Check the dataset's documentation for the exact file and field names.
-- [ ] **Define the label once.** For example, positive means `is_like == 1` or `long_view == 1`. The ranker, the evaluation and the joiner extension all use this definition.
-- [ ] **Split by time, not randomly.** Train on the earlier days and evaluate on the later days. A random split leaks future information and inflates every metric. Keep the random-exposure logs as an extra, fairer evaluation set.
-- [ ] **Define event formats** before writing any pipeline: JSON with fixed fields for impressions (`request_id`, `user_id`, `item_id`, `ts`) and actions (`request_id`, `user_id`, `item_id`, `type`, `value`, `ts`).
+- [x] **Load KuaiRand-Pure.** Inspect the standard and random-exposure logs, the video features and the user features. Check the dataset's documentation for the exact file and field names.
+- [x] **Define the label once.** For example, positive means `is_like == 1` or `long_view == 1`. The ranker, the evaluation and the joiner extension all use this definition.
+- [x] **Split by time, not randomly.** Train on the earlier days and evaluate on the later days. A random split leaks future information and inflates every metric. Keep the random-exposure logs as an extra, fairer evaluation set.
+- [x] **Define event formats** before writing any pipeline: JSON with fixed fields for impressions (`request_id`, `user_id`, `item_id`, `ts`) and actions (`request_id`, `user_id`, `item_id`, `type`, `value`, `ts`).
 
 ### Phase 1: Offline baseline
 

@@ -10,7 +10,11 @@ A learning project that builds a small real-time recommender system for a short-
 
 ## Current status
 
-Phase 0 (setup) has not started. No code exists yet. Update this section as phases are completed, and tick off milestones in `docs/PLAN.md`.
+Phase 0 is done except the "Go basics" milestone, which is the user's own Tour of Go practice. Data decisions (label, time split, event formats, dataset quirks) are recorded in `docs/DATA.md`. Next up is Phase 1, the offline baseline. Update this section as phases are completed, and tick off milestones in `docs/PLAN.md`.
+
+How to run what exists:
+- Python: `cd python && uv sync`, then `uv run python scripts/prepare_data.py` (needs `data/raw/KuaiRand-Pure/`) and `uv run pytest`.
+- Go: `cd go && go test ./... && go run ./cmd/smoke` (needs Redis). `go.mod` requires Go 1.26 because of go-redis v9.23. An older local Go downloads that toolchain automatically (`GOTOOLCHAIN=auto`).
 
 ## Stack and language split
 
@@ -20,19 +24,24 @@ Phase 0 (setup) has not started. No code exists yet. Update this section as phas
 - Python and Go communicate **only through files**: Python exports embeddings (simple binary or JSON) and the LightGBM model (text format); Go loads them at startup. Keep it that way.
 - Dataset: **KuaiRand-Pure** (Kuaishou short-video logs, including random-exposure logs).
 
-## Planned layout
+## Layout
 
-Not yet created; follow this unless there is a reason to change it (and update this file if so).
+Partly created. Follow this unless there is a reason to change it, and update this file if you do.
 
 ```
-go/                 Go module (single go.mod)
+go/                 Go module (single go.mod): github.com/ThirteenFrames/recommender_system/go
+  cmd/smoke/        environment check: Redis Streams round trip with the event schema
   cmd/simulator/    replays KuaiRand logs into Redis Streams
   cmd/consumer/     feature consumer (windows, checkpoints)
   cmd/server/       serving service: retrieve -> pre-rank -> rank -> re-rank
   cmd/joiner/       online joiner (extension)
   cmd/loadgen/      load generator
   internal/         shared packages (events, features, retrieval, ranking, ...)
-python/             offline training, FAISS benchmark, analysis
+  internal/events/  event schemas, stream names, the Go label rule
+python/             offline side, managed with uv (pyproject.toml, uv.lock)
+  recsys/           shared library: config (paths, split), labels, data loading
+  scripts/          runnable steps (prepare_data.py, ...)
+  tests/            pytest
 data/               raw and processed KuaiRand data (gitignored)
 artifacts/          exported embeddings and model files (gitignored)
 results/            CSV timings and generated plots
@@ -41,7 +50,7 @@ docs/               plan and write-up material
 
 ## Invariants — do not break these
 
-- **One label definition**, defined in Phase 0 (e.g. positive = `is_like == 1` or `long_view == 1`), used by the ranker, evaluation and joiner alike. Never "any action arrived" — nearly every view has a play-time event.
+- **One label definition**: positive = `is_like == 1` or `long_view == 1` (see `docs/DATA.md`; code in `python/recsys/labels.py` and `go/internal/events/label.go`), used by the ranker, evaluation and joiner alike. Never "any action arrived" — nearly every view has a play-time event.
 - **Split by time, never randomly.** Train on earlier days, evaluate on later days. Keep the random-exposure logs as an extra, fairer evaluation set.
 - **Fixed event schemas** (JSON):
   - impression: `request_id`, `user_id`, `item_id`, `ts`

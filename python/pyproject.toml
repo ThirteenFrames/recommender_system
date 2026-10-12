@@ -1,0 +1,22 @@
+[project]
+name = "recsys-offline"
+version = "0.1.0"
+description = "Offline side of the recommender: data prep, training, FAISS benchmark, analysis"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pandas",
+    "pyarrow",
+    "numpy",
+    "matplotlib",
+    "torch",
+    "lightgbm",
+    "faiss-cpu",
+    "scikit-learn",
+    "redis",
+]
+
+[dependency-groups]
+dev = ["pytest", "ipykernel"]
+
+[tool.uv]
+package = false
