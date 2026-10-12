@@ -14,7 +14,10 @@ Phase 0 is done except the "Go basics" milestone, which is the user's own Tour o
 
 Phase 1 is partly done:
 - Done: the shared recall@K protocol, the popularity baseline (3-day window), MF with BPR (dim 32; test recall@1000 is 0.800 on the standard log and 0.260 on the random log), and the export of embeddings and popularity to `artifacts/serving/`.
-- FAISS benchmark: HNSW now uses the inner-product-to-L2 transform (see `recsys/ann.py`). It still needs a re-run on an unthrottled machine, because `results/phase1_faiss*` and the plots predate that fix.
+- FAISS benchmark (exact and HNSW, no IVF-PQ by choice), run on 2026-10-11 on AC power at full clock. Outputs are `results/phase1_faiss*`.
+  - k=100: HNSW beats exact search from 30k items, and is 10× faster at 1M (846 µs against 8.3 ms p99).
+  - k=1000: exact search wins up to about 200k items.
+  - On the real catalog, HNSW costs no model recall.
 - The LightGBM ranker is deliberately deferred until the Phase 3 Go consumer exists, so that it trains on consumer-produced features.
 
 Phase 2 is mostly built. The `cmd/server` funnel is:
@@ -25,11 +28,20 @@ Phase 2 is mostly built. The `cmd/server` funnel is:
 
 The deadline is checked at stage boundaries, and optional stages are skipped when time runs short. `cmd/loadgen` is an open-loop load generator that writes per-stage CSVs. Timing uses `internal/clock`, because Go's `time.Now` has about 1 ms resolution on Windows.
 
+Measured on 2026-10-11:
+- Go retrieval (`cmd/benchretrieval` writes `results/phase2_retrieval*`):
+  - Real catalog: exact search and HNSW tie at k=100 (about 180 µs p99), and exact wins at k=1000 (559 µs against 845 µs).
+  - 100k items: HNSW is 2.4× faster at k=100.
+- Load tests (`cmd/loadgen -summary` writes `results/phase2_latency.csv` and `.png`):
+  - With exact search, total server p99 is 0.75–1.2 ms from 200 to 6,000 req/s.
+  - With HNSW it is 1.2–3.0 ms, and at 6,000 req/s 20 requests were degraded by the budget logic.
+  - The server and the load generator share one machine.
+  - Per-request CSVs go to `results/raw/`, which is gitignored.
+
 Still open:
-- Latency numbers need an unthrottled run.
-- Seen-video filtering waits for Phase 3.
-- The freshness boost has no signal yet.
-- Comparing HNSW and exact search on latency.
+- Rank (LightGBM) and loading its model in the HTTP service.
+- Seen-video filtering, which waits for Phase 3.
+- The freshness boost, which has no signal yet.
 
 HNSW in Go uses `github.com/fogfish/hnsw` (standard search, Windows-compatible) with the inner-product-to-L2 transform from `internal/retrieval/mips.go`. Select it with `cmd/server -retriever hnsw`. With M=32, recall against exact search is 0.995 at k=100 and 0.998 at k=1000, and the parallel build takes about 2 s. `coder/hnsw` was rejected: its dependency `renameio` doesn't build on Windows, and its search isn't standard HNSW. The fogfish library's random source isn't goroutine-safe, so `NewHNSW` wraps it in a lock.
 
@@ -62,7 +74,8 @@ go/                 Go module (single go.mod): github.com/ThirteenFrames/recomme
   cmd/consumer/     feature consumer (windows, checkpoints)
   cmd/server/       serving service: retrieve -> pre-rank -> rank -> re-rank
   cmd/joiner/       online joiner (extension)
-  cmd/loadgen/      load generator
+  cmd/loadgen/      open-loop load generator (per-request CSV + summary row)
+  cmd/benchretrieval/ exact vs HNSW recall + single-query latency sweep
   internal/         shared packages (events, features, retrieval, ranking, ...)
   internal/events/  event schemas, stream names, the Go label rule
 python/             offline side, managed with uv (pyproject.toml, uv.lock)

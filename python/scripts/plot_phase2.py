@@ -1,0 +1,70 @@
+"""Plot the Phase 2 serving benchmarks.
+
+- phase2_retrieval_recall_latency.png / phase2_retrieval_scaling.png: exact vs HNSW in Go
+  (results/phase2_retrieval.csv, from go/cmd/benchretrieval), same charts as the FAISS ones.
+- phase2_latency.png: per-stage p50/p99 against offered load, exact vs HNSW retrieval
+  (results/phase2_latency.csv, from go/cmd/loadgen -summary).
+
+Run from python/:  uv run python scripts/plot_phase2.py
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import matplotlib.pyplot as plt
+import pandas as pd
+from plot_faiss import EXACT, HNSW, INK_2, SURFACE, count_label, log_axis, recall_latency, scaling, us_label
+
+from recsys.config import RESULTS_DIR
+
+BUDGET_US = 50_000
+STAGES = [("retrieve", "Retrieve (1000)"), ("prerank", "Pre-rank (1000 → 100)"),
+          ("rerank", "Re-rank (100 → 50)"), ("total", "Total, server side")]
+COLORS = {"exact": EXACT, "hnsw": HNSW}
+
+
+def latency_vs_load(summary: pd.DataFrame) -> None:
+    fig, axes = plt.subplots(1, len(STAGES), figsize=(13, 4), sharex=True)
+    for ax, (stage, title) in zip(axes, STAGES):
+        for label, d in summary.groupby("label"):
+            d = d.sort_values("offered_rps")
+            color = COLORS.get(label, INK_2)
+            ax.plot(d["offered_rps"], d[f"{stage}_p99_us"], color=color, lw=1.5, marker="o", ms=6,
+                    markeredgecolor=SURFACE, markeredgewidth=1.2, label=f"{label} p99")
+            ax.plot(d["offered_rps"], d[f"{stage}_p50_us"], color=color, lw=1.5, ls=(0, (4, 3)), marker="o",
+                    ms=5, markerfacecolor=SURFACE, markeredgecolor=color, label=f"{label} p50")
+            last = d.iloc[-1]
+            ax.annotate(us_label(last[f"{stage}_p99_us"]), (last["offered_rps"], last[f"{stage}_p99_us"]),
+                        textcoords="offset points", xytext=(-6, 6), ha="right", fontsize=8, color=INK_2)
+        if stage == "total":
+            ax.axhline(BUDGET_US, color=INK_2, lw=0.8, ls=(0, (3, 3)))
+            ax.annotate("50 ms budget", (summary["offered_rps"].min(), BUDGET_US), textcoords="offset points",
+                        xytext=(2, -11), fontsize=8, color=INK_2)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        log_axis(ax.xaxis, count_label)
+        log_axis(ax.yaxis, us_label)
+        ax.set_title(title)
+        ax.set_xlabel("Offered load (req/s, log scale)")
+    axes[0].set_ylabel("Latency (µs, log scale)")
+    axes[0].legend(loc="upper left", fontsize=8, handlelength=3.5)
+    fig.suptitle("Serving latency per stage under load: exact vs HNSW retrieval (server and load generator on one machine)",
+                 x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(RESULTS_DIR / "phase2_latency.png", dpi=150)
+    plt.close(fig)
+
+
+def main() -> None:
+    go = pd.read_csv(RESULTS_DIR / "phase2_retrieval.csv")
+    recall_latency(go, RESULTS_DIR / "phase2_retrieval_recall_latency.png", "HNSW vs exact search in Go")
+    scaling(go, RESULTS_DIR / "phase2_retrieval_scaling.png", "Where HNSW starts to pay off in Go: tail latency vs catalog size")
+    latency_vs_load(pd.read_csv(RESULTS_DIR / "phase2_latency.csv"))
+    print(f"wrote Phase 2 plots to {RESULTS_DIR}")
+
+
+if __name__ == "__main__":
+    main()

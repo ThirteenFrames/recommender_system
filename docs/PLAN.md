@@ -112,7 +112,7 @@ Each phase ends with something that runs and something you can measure. Tick off
 
 - [x] **Popularity baseline.** Record its recall@K as a reference point.
 - [x] **Matrix factorization.** Learn user and item embeddings and measure recall@K on the later days.
-- [ ] **FAISS benchmark.** Compare exact search, HNSW and IVF-PQ, and plot recall against p99 latency.
+- [x] **FAISS benchmark.** Compare exact search, HNSW and IVF-PQ, and plot recall against p99 latency.
 - [ ] **Ranker.** Train LightGBM on simple features (user, item and user-item counts and rates) and measure AUC, including on the random-exposure logs.
 - [ ] **Export artifacts.** Save the user and item embeddings in a simple binary or JSON format, and save the LightGBM model as a text file that Go can load.
 
@@ -123,11 +123,11 @@ Each phase ends with something that runs and something you can measure. Tick off
 
 - [ ] **HTTP service** (`net/http`) that loads the embeddings and the LightGBM model at startup.
 - [x] **Retrieval, version 1.** Use exact search: loop over every item embedding and compute dot products. With several thousand videos, this takes well under a millisecond.
-- [ ] **Retrieval, version 2.** Add a pure-Go HNSW library and benchmark it against the exact loop for recall and latency.
+- [x] **Retrieval, version 2.** Add a pure-Go HNSW library and benchmark it against the exact loop for recall and latency.
 - [x] **Pre-rank.** Use a cheap scorer, such as the dot product plus a few features, to cut candidates to about 100.
 - [ ] **Rank.** Score the remaining candidates with LightGBM through the `leaves` library.
 - [x] **Re-rank.** Cap items per creator, enforce tag diversity and boost fresh items.
-- [ ] **Latency budget.** Time each stage, set a budget (for example 50 ms total) and enforce it. Load-test with k6 or a small Go load generator built with goroutines, and record p50 and p99 for each stage.
+- [x] **Latency budget.** Time each stage, set a budget (for example 50 ms total) and enforce it. Load-test with k6 or a small Go load generator built with goroutines, and record p50 and p99 for each stage.
 
 > Tip: get one thin path working end to end (one feature, one model, one request) before you build out each stage.
 

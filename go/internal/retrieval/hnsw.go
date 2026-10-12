@@ -82,6 +82,9 @@ func NewHNSW(items *artifacts.Embeddings, cfg HNSWConfig) *HNSW {
 	return &HNSW{g: g, items: items, ef: cfg.EfSearch}
 }
 
+// WithEfSearch returns a retriever over the same graph with a different search beam width.
+func (h *HNSW) WithEfSearch(ef int) *HNSW { return &HNSW{g: h.g, items: h.items, ef: ef} }
+
 // Len is the number of items in the graph.
 func (h *HNSW) Len() int { return h.g.Size() }
 

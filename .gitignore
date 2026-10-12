@@ -38,3 +38,5 @@ CLAUDE.md
 
 # docs
 docs/
+# Per-request load-test CSVs (summaries are committed)
+results/raw/

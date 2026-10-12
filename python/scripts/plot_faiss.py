@@ -16,6 +16,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
 from recsys.config import RESULTS_DIR
 
@@ -34,11 +35,25 @@ plt.rcParams.update({
 })
 
 
+def count_label(v: float) -> str:
+    if v >= 1e6:
+        return f"{v / 1e6:g}M"
+    return f"{v / 1e3:g}k" if v >= 1e3 else f"{v:g}"
+
+
+def log_axis(axis, fmt) -> None:
+    """Log axis labelled only at 1-2-5 steps, in readable units instead of 10^n."""
+    axis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+    axis.set_major_formatter(FuncFormatter(lambda v, _: fmt(v)))
+    axis.set_minor_formatter(NullFormatter())
+
+
 def us_label(us: float) -> str:
     return f"{us / 1000:.1f} ms" if us >= 1000 else f"{us:.0f} µs"
 
 
-def recall_latency(bench: pd.DataFrame) -> None:
+def recall_latency(bench: pd.DataFrame, path=RESULTS_DIR / "phase1_faiss_recall_latency.png",
+                   title: str = "HNSW vs exact search (FAISS): recall against tail latency") -> None:
     catalogs = [("real", bench.loc[bench["catalog"] == "real", "n_items"].iloc[0]),
                 ("synthetic", bench["n_items"].max())]
     ks = sorted(bench["k"].unique())
@@ -60,6 +75,7 @@ def recall_latency(bench: pd.DataFrame) -> None:
                         xytext=(-6, 7), ha="right", fontsize=8, color=INK_2)
             ax.axhline(TARGET_RECALL, color=INK_2, lw=0.8, ls=(0, (3, 3)))
             ax.set_xscale("log")
+            log_axis(ax.xaxis, us_label)
             ax.set_ylim(ymin, 1.03)
             name = "Real catalog" if catalog == "real" else "Synthetic catalog"
             ax.set_title(f"{name}, {n:,} items · k={k}")
@@ -67,13 +83,14 @@ def recall_latency(bench: pd.DataFrame) -> None:
             if c == 0:
                 ax.set_ylabel("Index recall (overlap with exact top k)")
     axes[0, 0].legend(loc="lower right")
-    fig.suptitle("HNSW vs exact search: recall against tail latency (1 thread, 1 query at a time)",
-                 x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.suptitle(f"{title} (1 thread, 1 query at a time)", x=0.01, ha="left", fontsize=12, fontweight="bold")
     fig.tight_layout()
-    fig.savefig(RESULTS_DIR / "phase1_faiss_recall_latency.png", dpi=150)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
 
 
-def scaling(bench: pd.DataFrame) -> None:
+def scaling(bench: pd.DataFrame, path=RESULTS_DIR / "phase1_faiss_scaling.png",
+            title: str = "Where HNSW starts to pay off (FAISS): tail latency vs catalog size") -> None:
     ks = sorted(bench["k"].unique())
     fig, axes = plt.subplots(1, len(ks), figsize=(10, 4), sharey=True)
     for ax, k in zip(axes, ks):
@@ -85,25 +102,28 @@ def scaling(bench: pd.DataFrame) -> None:
                 markeredgecolor=SURFACE, markeredgewidth=1.2, label="Exact (flat)")
         ax.plot(hnsw["n_items"], hnsw["p99_us"], color=HNSW, lw=1.5, marker="o", ms=6,
                 markeredgecolor=SURFACE, markeredgewidth=1.2, label=f"HNSW, cheapest ef with recall ≥ {TARGET_RECALL}")
-        for s, color in ((exact, EXACT), (hnsw, HNSW)):  # direct-label the largest catalog
+        # Direct-label the largest catalog: exact above its point, HNSW below, so equal values don't collide.
+        for s, dy in ((exact, 6), (hnsw, -14)):
             if len(s):
                 p = s.iloc[-1]
                 ax.annotate(us_label(p["p99_us"]), (p["n_items"], p["p99_us"]), textcoords="offset points",
-                            xytext=(-8, 6), ha="right", fontsize=8, color=INK_2)
+                            xytext=(-8, dy), ha="right", fontsize=8, color=INK_2)
         missing = sorted(set(exact["n_items"]) - set(hnsw["n_items"]))
         if missing:
             ax.text(0.02, 0.02, f"HNSW never reached {TARGET_RECALL} at n = " + ", ".join(f"{m:,}" for m in missing),
                     transform=ax.transAxes, fontsize=8, color=INK_2)
         ax.set_xscale("log")
         ax.set_yscale("log")
+        log_axis(ax.xaxis, count_label)
+        log_axis(ax.yaxis, us_label)
         ax.set_title(f"k={k}")
         ax.set_xlabel("Catalog size (items, log scale)")
     axes[0].set_ylabel("p99 latency per query (µs, log scale)")
     axes[0].legend(loc="upper left")
-    fig.suptitle("Where HNSW starts to pay off: tail latency vs catalog size", x=0.01, ha="left",
-                 fontsize=12, fontweight="bold")
+    fig.suptitle(title, x=0.01, ha="left", fontsize=12, fontweight="bold")
     fig.tight_layout()
-    fig.savefig(RESULTS_DIR / "phase1_faiss_scaling.png", dpi=150)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
 
 
 def main() -> None:
