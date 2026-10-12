@@ -1,0 +1,36 @@
+# Data and generated artifacts
+data/
+artifacts/
+*.parquet
+*.npy
+*.npz
+*.faiss
+*.index
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+*.egg-info/
+
+# Go
+go/bin/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Office lock files
+~$*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local Claude settings
+.claude/settings.local.json
