@@ -110,8 +110,8 @@ Each phase ends with something that runs and something you can measure. Tick off
 **Goal:** Working models and an index benchmark, with numbers to beat.
 **Time:** 1 to 1.5 weeks · **Language:** Python
 
-- [ ] **Popularity baseline.** Record its recall@K as a reference point.
-- [ ] **Matrix factorization.** Learn user and item embeddings and measure recall@K on the later days.
+- [x] **Popularity baseline.** Record its recall@K as a reference point.
+- [x] **Matrix factorization.** Learn user and item embeddings and measure recall@K on the later days.
 - [ ] **FAISS benchmark.** Compare exact search, HNSW and IVF-PQ, and plot recall against p99 latency.
 - [ ] **Ranker.** Train LightGBM on simple features (user, item and user-item counts and rates) and measure AUC, including on the random-exposure logs.
 - [ ] **Export artifacts.** Save the user and item embeddings in a simple binary or JSON format, and save the LightGBM model as a text file that Go can load.
@@ -122,7 +122,7 @@ Each phase ends with something that runs and something you can measure. Tick off
 **Time:** 1 to 1.5 weeks · **Language:** Go
 
 - [ ] **HTTP service** (`net/http`) that loads the embeddings and the LightGBM model at startup.
-- [ ] **Retrieval, version 1.** Use exact search: loop over every item embedding and compute dot products. With several thousand videos, this takes well under a millisecond.
+- [x] **Retrieval, version 1.** Use exact search: loop over every item embedding and compute dot products. With several thousand videos, this takes well under a millisecond.
 - [ ] **Retrieval, version 2.** Add a pure-Go HNSW library and benchmark it against the exact loop for recall and latency.
 - [ ] **Pre-rank.** Use a cheap scorer, such as the dot product plus a few features, to cut candidates to about 100.
 - [ ] **Rank.** Score the remaining candidates with LightGBM through the `leaves` library.

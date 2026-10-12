@@ -932,6 +932,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "redis" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "torch" },
 ]
 
@@ -951,6 +952,7 @@ requires-dist = [
     { name = "pyarrow" },
     { name = "redis" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "torch" },
 ]
 

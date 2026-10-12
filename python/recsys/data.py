@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from .config import RAW_DIR, RAW_FILES, SPLITS
+from .config import PROCESSED_DIR, RAW_DIR, RAW_FILES, SPLITS
 from .labels import label
 
 KEY = ["user_id", "video_id", "time_ms"]
@@ -46,3 +46,8 @@ def load_random() -> pd.DataFrame:
     df = clean_log(read_raw("random"))
     df["split"] = assign_split(df["date"])
     return df
+
+
+def load_processed(name: str) -> pd.DataFrame:
+    """Read a parquet file written by scripts/prepare_data.py, e.g. "log_standard"."""
+    return pd.read_parquet(PROCESSED_DIR / f"{name}.parquet")

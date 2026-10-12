@@ -10,7 +10,16 @@ A learning project that builds a small real-time recommender system for a short-
 
 ## Current status
 
-Phase 0 is done except the "Go basics" milestone, which is the user's own Tour of Go practice. Data decisions (label, time split, event formats, dataset quirks) are recorded in `docs/DATA.md`. Next up is Phase 1, the offline baseline. Update this section as phases are completed, and tick off milestones in `docs/PLAN.md`.
+Phase 0 is done except the "Go basics" milestone, which is the user's own Tour of Go practice. Data decisions (label, time split, event formats, dataset quirks) are recorded in `docs/DATA.md`.
+
+Phase 1 is partly done:
+- Done: the shared recall@K protocol, the popularity baseline (3-day window), MF with BPR (dim 32; test recall@1000 is 0.800 on the standard log and 0.260 on the random log), and the export of embeddings and popularity to `artifacts/serving/`.
+- FAISS benchmark: HNSW now uses the inner-product-to-L2 transform (see `recsys/ann.py`). It still needs a re-run on an unthrottled machine, because `results/phase1_faiss*` and the plots predate that fix.
+- The LightGBM ranker is deliberately deferred until the Phase 3 Go consumer exists, so that it trains on consumer-produced features.
+
+Phase 2 has started. The thin path is `cmd/server` with exact retrieval and a popularity fallback for cold users. Next are pre-rank, re-rank and the latency budget, plus HNSW in Go with the same transform.
+
+Update this section as phases are completed, and tick off milestones in `docs/PLAN.md`.
 
 How to run what exists:
 - Python: `cd python && uv sync`, then `uv run python scripts/prepare_data.py` (needs `data/raw/KuaiRand-Pure/`) and `uv run pytest`.
@@ -31,6 +40,8 @@ Partly created. Follow this unless there is a reason to change it, and update th
 ```
 go/                 Go module (single go.mod): github.com/ThirteenFrames/recommender_system/go
   cmd/smoke/        environment check: Redis Streams round trip with the event schema
+  internal/artifacts/ loads + verifies artifacts/serving (sha256, shapes, parity checks)
+  internal/retrieval/ Retriever interface; Exact (dot-product heap); parity test vs Python
   cmd/simulator/    replays KuaiRand logs into Redis Streams
   cmd/consumer/     feature consumer (windows, checkpoints)
   cmd/server/       serving service: retrieve -> pre-rank -> rank -> re-rank
@@ -39,7 +50,8 @@ go/                 Go module (single go.mod): github.com/ThirteenFrames/recomme
   internal/         shared packages (events, features, retrieval, ranking, ...)
   internal/events/  event schemas, stream names, the Go label rule
 python/             offline side, managed with uv (pyproject.toml, uv.lock)
-  recsys/           shared library: config (paths, split), labels, data loading
+  recsys/           shared library: config (paths, split), labels, data loading,
+                    metrics + evaluation (the one retrieval protocol every model uses)
   scripts/          runnable steps (prepare_data.py, ...)
   tests/            pytest
 data/               raw and processed KuaiRand data (gitignored)

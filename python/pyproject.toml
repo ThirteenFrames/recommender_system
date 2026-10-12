@@ -12,6 +12,7 @@ dependencies = [
     "lightgbm",
     "faiss-cpu",
     "scikit-learn",
+    "scipy",
     "redis",
 ]
 
