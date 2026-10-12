@@ -40,8 +40,25 @@ Measured on 2026-10-11:
 
 Still open:
 - Rank (LightGBM) and loading its model in the HTTP service.
-- Seen-video filtering, which waits for Phase 3.
 - The freshness boost, which has no signal yet.
+
+Phase 3 is done. Feature definitions, the replay file and the parity checks are documented in `docs/DATA.md`.
+- `scripts/export_replay.py` writes `replay.csv`.
+- `cmd/simulator` publishes it to Redis Streams at a chosen speedup. `internal/replay` provides the shared event order.
+- `cmd/consumer` runs a consumer group and the pure `internal/features` code, writing `feat:user:*`, `feat:item:*` and `seen:*`.
+  - Checkpoints are one `MULTI` transaction holding the state blob, the last ID and the `XACK`s.
+  - On restart it re-applies its own pending messages. Bug fixed on 2026-10-11: it used to re-read from "0" without advancing, which re-applied the same batch.
+- `cmd/featurereplay`:
+  - `-out` writes `data/processed/features.csv`, the training features.
+  - `-verify` checks parity against the consumer checkpoint. It passed, including after a hard kill and restart.
+- The server's first stage reads features and the seen set from Redis. It times out after 5 ms and degrades without failing.
+  - It requires `ContextTimeoutEnabled` (otherwise a paused Redis blocked requests for 5 s) and `MinIdleConns`.
+
+Phase 3 measurements (2026-10-11):
+- Freshness, from an event entering the stream to its features being readable: p50 is 2–5 ms and p99 30–110 ms up to 60k events/s. At 120k events/s the single consumer saturates (p99 is 487 ms). See `results/phase3_freshness*`.
+- Serving with the feature store (`results/phase3_serving_latency*`): total p99 is 6–7 ms up to 2,000 req/s, and the system collapses from 3,000 req/s. Without features, it handled 6,000 req/s at 1.2 ms p99.
+  - The cause is CPU saturation on one machine: each request makes a Redis round trip through Docker Desktop's port forwarding, while the server, load generator and Redis VM compete for the same cores.
+  - Mitigations belong to Phase 5 overload work: load shedding, a short-TTL in-process cache, or co-locating the server with Redis.
 
 HNSW in Go uses `github.com/fogfish/hnsw` (standard search, Windows-compatible) with the inner-product-to-L2 transform from `internal/retrieval/mips.go`. Select it with `cmd/server -retriever hnsw`. With M=32, recall against exact search is 0.995 at k=100 and 0.998 at k=1000, and the parallel build takes about 2 s. `coder/hnsw` was rejected: its dependency `renameio` doesn't build on Windows, and its search isn't standard HNSW. The fogfish library's random source isn't goroutine-safe, so `NewHNSW` wraps it in a lock.
 
@@ -70,8 +87,12 @@ go/                 Go module (single go.mod): github.com/ThirteenFrames/recomme
   internal/retrieval/ Retriever interface; Exact (dot-product heap); HNSW (fogfish/hnsw + MIPS->L2 transform); parity tests vs Python
   internal/pipeline/  funnel stages (pre-rank, rank placeholder, re-rank) + latency budget
   internal/clock/     high-resolution clock (QueryPerformanceCounter on Windows)
+  internal/replay/    replay.csv -> impression/action events in emission order (simulator + offline replay)
+  internal/features/  pure event-time feature state (windows, tag affinity), checkpoint codec, Redis key names
+  internal/featurestore/ server-side Redis reader (features + seen set)
   cmd/simulator/    replays KuaiRand logs into Redis Streams
-  cmd/consumer/     feature consumer (windows, checkpoints)
+  cmd/consumer/     feature consumer (consumer group, checkpoints, freshness CSV)
+  cmd/featurereplay/ offline replay through the same feature code: training features + parity verify
   cmd/server/       serving service: retrieve -> pre-rank -> rank -> re-rank
   cmd/joiner/       online joiner (extension)
   cmd/loadgen/      open-loop load generator (per-request CSV + summary row)

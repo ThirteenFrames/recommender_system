@@ -136,16 +136,16 @@ Each phase ends with something that runs and something you can measure. Tick off
 **Goal:** Serving reads features that are seconds old, not days old.
 **Time:** 1 to 1.5 weeks · **Language:** Go
 
-- [ ] **Simulator.** Replay KuaiRand logs in timestamp order at a chosen speedup. Split each row into an impression at T and actions at T plus a delay (for example `min(play_time, 30 s)`).
-- [ ] **Go feature consumer** reading the `actions` stream through a Redis Streams consumer group. It computes:
+- [x] **Simulator.** Replay KuaiRand logs in timestamp order at a chosen speedup. Split each row into an impression at T and actions at T plus a delay (for example `min(play_time, 30 s)`).
+- [x] **Go feature consumer** reading the `actions` stream through a Redis Streams consumer group. It computes:
   - the last N items each user watched
   - each user's like rate and long-view rate over 5-minute and 1-hour windows
   - per-tag affinity scores
   - each item's 15-minute completion velocity
-- [ ] **Checkpointing.** Acknowledge messages and save the last processed offset, so the consumer can resume after a restart.
-- [ ] **Wire up serving** to read these features from Redis.
-- [ ] **Freshness metric.** Measure the lag from an event happening to its feature being readable, and graph it.
-- [ ] **Training/serving parity.** Generate offline training features by replaying history through the same Go consumer, not through separate pandas code. This is the most important design decision in the project.
+- [x] **Checkpointing.** Acknowledge messages and save the last processed offset, so the consumer can resume after a restart.
+- [x] **Wire up serving** to read these features from Redis.
+- [x] **Freshness metric.** Measure the lag from an event happening to its feature being readable, and graph it.
+- [x] **Training/serving parity.** Generate offline training features by replaying history through the same Go consumer, not through separate pandas code. This is the most important design decision in the project.
 
 ### Phase 4: Close the feedback loop (skipped by default)
 

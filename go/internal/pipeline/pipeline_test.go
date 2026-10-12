@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,9 +106,9 @@ func TestPipelineSkipsOptionalStagesWhenBudgetRunsOut(t *testing.T) {
 		{took: 42 * time.Millisecond, skipped: []string{"rank"}, items: []int32{3, 2}}, // 8ms left: pre-rank yes, rank no
 		{took: 46 * time.Millisecond, skipped: []string{"prerank", "rank"}, items: []int32{0, 1}},
 	} {
-		p := New(art, slowRetriever{retrieval.NewExact(art.Items), clock, tc.took}, Passthrough{}, cfg)
+		p := New(art, slowRetriever{retrieval.NewExact(art.Items), clock, tc.took}, Passthrough{}, nil, cfg)
 		p.now = clock.now
-		res := p.Recommend(0, 2)
+		res := p.Recommend(context.Background(), 0, 2)
 		if !reflect.DeepEqual(res.Skipped, tc.skipped) || !reflect.DeepEqual(ids(res.Items), tc.items) {
 			t.Errorf("retrieve took %v: skipped %v items %v, want %v %v", tc.took, res.Skipped, ids(res.Items), tc.skipped, tc.items)
 		}
@@ -118,11 +120,47 @@ func TestPipelineSkipsOptionalStagesWhenBudgetRunsOut(t *testing.T) {
 
 func TestPipelineColdUserGetsPopularity(t *testing.T) {
 	art := tinyArtifacts()
-	p := New(art, retrieval.NewExact(art.Items), Passthrough{}, Config{RetrieveK: 4, PrerankK: 4,
+	p := New(art, retrieval.NewExact(art.Items), Passthrough{}, nil, Config{RetrieveK: 4, PrerankK: 4,
 		Budget: time.Second, Rerank: DefaultRerankRules})
-	res := p.Recommend(1, 3)
+	res := p.Recommend(context.Background(), 1, 3)
 	if res.Source != "popularity" || !reflect.DeepEqual(ids(res.Items), []int32{3, 2, 1}) {
 		t.Fatalf("got %s %v", res.Source, ids(res.Items))
+	}
+}
+
+type fakeStore struct {
+	uc  UserContext
+	err error
+}
+
+func (f fakeStore) Fetch(context.Context, int) (UserContext, error) { return f.uc, f.err }
+
+func TestSeenItemsAreFilteredWithOverfetch(t *testing.T) {
+	art := tinyArtifacts()
+	cfg := Config{RetrieveK: 2, PrerankK: 2, Budget: time.Second, FeatureTimeout: time.Second,
+		MaxOverfetch: 10, Rerank: DefaultRerankRules}
+	seen := UserContext{Seen: map[int32]struct{}{0: {}, 3: {}}}
+	for _, user := range []int{0, 1} { // warm (exact retrieval) and cold (popularity)
+		p := New(art, retrieval.NewExact(art.Items), Passthrough{}, fakeStore{uc: seen}, cfg)
+		res := p.Recommend(context.Background(), user, 2)
+		if len(res.Items) != 2 || res.Filtered != 2 {
+			t.Fatalf("user %d: items %v filtered %d, want 2 unseen items and 2 filtered", user, ids(res.Items), res.Filtered)
+		}
+		for _, c := range res.Items {
+			if c.ItemID == 0 || c.ItemID == 3 {
+				t.Fatalf("user %d: seen item %d served", user, c.ItemID)
+			}
+		}
+	}
+}
+
+func TestFeatureStoreFailureDegradesInsteadOfFailing(t *testing.T) {
+	art := tinyArtifacts()
+	cfg := Config{RetrieveK: 4, PrerankK: 4, Budget: time.Second, FeatureTimeout: time.Second, Rerank: DefaultRerankRules}
+	p := New(art, retrieval.NewExact(art.Items), Passthrough{}, fakeStore{err: errors.New("redis down")}, cfg)
+	res := p.Recommend(context.Background(), 0, 3)
+	if !reflect.DeepEqual(res.Skipped, []string{"features"}) || len(res.Items) != 3 {
+		t.Fatalf("skipped %v items %v", res.Skipped, ids(res.Items))
 	}
 }
 

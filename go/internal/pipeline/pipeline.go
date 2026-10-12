@@ -1,5 +1,9 @@
-// Package pipeline runs the recommendation funnel: retrieve -> pre-rank -> rank -> re-rank,
-// within a latency budget.
+// Package pipeline runs the recommendation funnel: features -> retrieve -> pre-rank -> rank
+// -> re-rank, within a latency budget.
+//
+// The features stage reads the user's real-time features and seen set from the feature
+// store under a short timeout; if the store is slow or down, the stage is skipped and the
+// request is served without seen-filtering (graceful degradation, never an error).
 //
 // Budget enforcement is at stage boundaries: before each optional stage (pre-rank, rank),
 // the pipeline checks the time left and skips the stage if less than its reserve remains,
@@ -8,6 +12,7 @@
 package pipeline
 
 import (
+	"context"
 	"time"
 
 	"github.com/ThirteenFrames/recommender_system/go/internal/artifacts"
@@ -23,6 +28,8 @@ type Config struct {
 	PrerankReserve time.Duration // skip pre-rank if less than this is left
 	RankReserve    time.Duration // skip rank if less than this is left
 	Rerank         RerankRules
+	FeatureTimeout time.Duration // give up on the feature store after this long
+	MaxOverfetch   int           // extra candidates retrieved to survive seen-filtering
 }
 
 // DefaultConfig takes the funnel sizes and pre-rank weight from the exported manifest.
@@ -35,6 +42,8 @@ func DefaultConfig(m artifacts.Manifest) Config {
 		PrerankReserve: 5 * time.Millisecond,
 		RankReserve:    10 * time.Millisecond,
 		Rerank:         DefaultRerankRules,
+		FeatureTimeout: 5 * time.Millisecond,
+		MaxOverfetch:   500,
 	}
 }
 
@@ -42,17 +51,19 @@ type Pipeline struct {
 	art       *artifacts.Artifacts
 	retriever retrieval.Retriever
 	ranker    Ranker
+	features  FeatureSource // nil: no feature store
 	cfg       Config
 	now       func() time.Time // injectable for tests
 }
 
-func New(art *artifacts.Artifacts, retriever retrieval.Retriever, ranker Ranker, cfg Config) *Pipeline {
-	return &Pipeline{art: art, retriever: retriever, ranker: ranker, cfg: cfg, now: clock.Now}
+// New builds a pipeline; features may be nil to serve without the feature store.
+func New(art *artifacts.Artifacts, retriever retrieval.Retriever, ranker Ranker, features FeatureSource, cfg Config) *Pipeline {
+	return &Pipeline{art: art, retriever: retriever, ranker: ranker, features: features, cfg: cfg, now: clock.Now}
 }
 
 // Timings are per-stage wall times; a skipped stage reports 0.
 type Timings struct {
-	Retrieve, Prerank, Rank, Rerank, Total time.Duration
+	Features, Retrieve, Prerank, Rank, Rerank, Total time.Duration
 }
 
 type Result struct {
@@ -62,10 +73,12 @@ type Result struct {
 	Skipped    []string // optional stages skipped to stay within budget
 	OverBudget bool
 	Relaxed    int // re-rank positions filled by relaxing a rule
+	Filtered   int // retrieved candidates dropped because the user has seen them
+	User       UserContext
 }
 
 // Recommend returns a feed of k items for the user.
-func (p *Pipeline) Recommend(userID, k int) Result {
+func (p *Pipeline) Recommend(ctx context.Context, userID, k int) Result {
 	start := p.now()
 	deadline := start.Add(p.cfg.Budget)
 	var res Result
@@ -75,20 +88,45 @@ func (p *Pipeline) Recommend(userID, k int) Result {
 		*d = p.now().Sub(t)
 	}
 
+	if p.features != nil {
+		var err error
+		stage(&res.Timings.Features, func() {
+			fctx, cancel := context.WithTimeout(ctx, p.cfg.FeatureTimeout)
+			defer cancel()
+			res.User, err = p.features.Fetch(fctx, userID)
+		})
+		if err != nil {
+			res.Skipped = append(res.Skipped, "features")
+			res.User = UserContext{}
+		}
+	}
+
 	var cands []retrieval.Candidate
 	stage(&res.Timings.Retrieve, func() {
+		// Fetch enough extra to still have RetrieveK after dropping seen videos.
+		want := p.cfg.RetrieveK + min(len(res.User.Seen), p.cfg.MaxOverfetch)
 		if p.art.Known[userID] {
 			res.Source = "mf"
-			cands = p.retriever.Retrieve(p.art.Users.Row(userID), p.cfg.RetrieveK)
+			cands = p.retriever.Retrieve(p.art.Users.Row(userID), want)
 		} else {
 			res.Source = "popularity"
 			pop := p.art.Popularity
-			n := min(p.cfg.RetrieveK, len(pop.Items))
-			cands = make([]retrieval.Candidate, n)
+			cands = make([]retrieval.Candidate, min(want, len(pop.Items)))
 			for i := range cands {
 				cands[i] = retrieval.Candidate{ItemID: pop.Items[i], Score: float32(pop.Scores[i])}
 			}
 		}
+		if len(res.User.Seen) > 0 {
+			kept := cands[:0]
+			for _, c := range cands {
+				if _, seen := res.User.Seen[c.ItemID]; !seen {
+					kept = append(kept, c)
+				}
+			}
+			res.Filtered = len(cands) - len(kept)
+			cands = kept
+		}
+		cands = cands[:min(p.cfg.RetrieveK, len(cands))]
 	})
 
 	// Pre-rank needs a user vector; cold users' candidates are already the popularity order.
@@ -108,7 +146,7 @@ func (p *Pipeline) Recommend(userID, k int) Result {
 	if deadline.Sub(p.now()) < p.cfg.RankReserve {
 		res.Skipped = append(res.Skipped, "rank")
 	} else {
-		stage(&res.Timings.Rank, func() { cands = p.ranker.Rank(userID, cands) })
+		stage(&res.Timings.Rank, func() { cands = p.ranker.Rank(userID, res.User, cands) })
 	}
 
 	stage(&res.Timings.Rerank, func() {

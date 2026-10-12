@@ -29,7 +29,7 @@ import (
 	"github.com/ThirteenFrames/recommender_system/go/internal/clock"
 )
 
-var stages = []string{"retrieve", "prerank", "rank", "rerank", "total"}
+var stages = []string{"features", "retrieve", "prerank", "rank", "rerank", "total"}
 
 type sample struct {
 	start      time.Time
